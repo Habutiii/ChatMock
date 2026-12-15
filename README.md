@@ -95,6 +95,15 @@ When this is enabled, plain `http://` requests return `426 Upgrade Required`. HT
 
 ## Supported Models
 
+Use `GET /v1/models` to list the model IDs exposed by your ChatMock server, including any enabled reasoning variants:
+
+```sh
+curl -fsS http://127.0.0.1:9099/v1/models
+```
+
+If inbound auth is enabled, add `-H "Authorization: Bearer $CHATMOCK_API_KEY"` with `CHATMOCK_API_KEY` set to your ChatMock bearer token. Ollama clients can use `GET /api/tags`. These endpoints list the local registry. Upstream account access is determined when you send a model request.
+
+- `gpt-6-luna`
 - `gpt-5.6-sol`
 - `gpt-5.6-terra`
 - `gpt-5.6-luna`

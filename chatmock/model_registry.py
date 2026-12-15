@@ -61,6 +61,13 @@ _MODEL_SPECS = (
         variant_efforts=("xhigh", "high", "medium", "low", "none"),
     ),
     ModelSpec(
+        public_id="gpt-6-luna",
+        upstream_id="gpt-6-luna",
+        aliases=("gpt6-luna", "gpt-6-luna-latest"),
+        allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh", "max")),
+        variant_efforts=("max", "xhigh", "high", "medium", "low", "none"),
+    ),
+    ModelSpec(
         public_id="gpt-5.6-sol",
         upstream_id="gpt-5.6-sol",
         aliases=("gpt5.6-sol", "gpt-5.6-sol-latest"),
