@@ -6,6 +6,7 @@ from typing import Any, Dict, Iterable, Iterator, List
 
 from .fast_mode import ServiceTierResolution, resolve_service_tier
 from .model_registry import (
+    UnsupportedModelError,
     allowed_efforts_for_model,
     extract_reasoning_from_model_name,
     normalize_model_name,
@@ -73,7 +74,10 @@ def normalize_responses_payload(
     client_session_id: str | None = None,
 ) -> NormalizedResponsesRequest:
     requested_model = payload.get("model") if isinstance(payload.get("model"), str) else None
-    normalized_model = normalize_model_name(requested_model, config.get("DEBUG_MODEL"))
+    try:
+        normalized_model = normalize_model_name(requested_model, config.get("DEBUG_MODEL"))
+    except UnsupportedModelError as exc:
+        raise ResponsesRequestError(str(exc), status_code=404, code="model_not_found") from exc
 
     normalized = dict(payload)
     normalized["model"] = normalized_model

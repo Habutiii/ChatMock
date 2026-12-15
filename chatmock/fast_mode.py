@@ -6,19 +6,7 @@ from typing import Any
 from .model_registry import normalize_model_name
 
 
-PRIORITY_SUPPORTED_MODELS = frozenset(
-    (
-        "gpt-5.4",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
-        "gpt-5.2",
-        "gpt-5.1",
-        "gpt-5",
-        "gpt-5.1-codex",
-        "gpt-5-codex",
-    )
-)
+PRIORITY_SUPPORTED_MODELS = frozenset(("gpt-5.6-terra", "gpt-5.6-luna"))
 
 _TRUE_STRINGS = {"1", "true", "yes", "on"}
 _FALSE_STRINGS = {"0", "false", "no", "off"}
@@ -75,7 +63,7 @@ def resolve_service_tier(
         normalized = normalize_model_name(model)
         message = (
             f"Fast mode is not supported for model '{normalized}'. "
-            "Use a supported GPT-5 priority-processing model or disable fast mode for this request."
+            "Use a model that supports priority processing or disable fast mode for this request."
         )
         if explicit_request:
             return ServiceTierResolution(

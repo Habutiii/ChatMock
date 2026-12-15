@@ -19,58 +19,9 @@ class ModelSpec:
 
 _MODEL_SPECS = (
     ModelSpec(
-        public_id="gpt-5",
-        upstream_id="gpt-5",
-        aliases=("gpt5", "gpt-5-latest"),
-        allowed_efforts=DEFAULT_REASONING_EFFORTS,
-        variant_efforts=("high", "medium", "low", "minimal"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.1",
-        upstream_id="gpt-5.1",
-        aliases=(),
-        allowed_efforts=frozenset(("low", "medium", "high")),
-        variant_efforts=("high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.2",
-        upstream_id="gpt-5.2",
-        aliases=("gpt5.2", "gpt-5.2-latest"),
-        allowed_efforts=frozenset(("low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.4",
-        upstream_id="gpt-5.4",
-        aliases=("gpt5.4", "gpt-5.4-latest"),
-        allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low", "none"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.4-mini",
-        upstream_id="gpt-5.4-mini",
-        aliases=("gpt5.4-mini", "gpt-5.4-mini-latest"),
-        allowed_efforts=frozenset(("low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.5",
-        upstream_id="gpt-5.5",
-        aliases=("gpt5.5", "gpt-5.5-latest"),
-        allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low", "none"),
-    ),
-    ModelSpec(
         public_id="gpt-6-luna",
         upstream_id="gpt-6-luna",
         aliases=("gpt6-luna", "gpt-6-luna-latest"),
-        allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh", "max")),
-        variant_efforts=("max", "xhigh", "high", "medium", "low", "none"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.6-sol",
-        upstream_id="gpt-5.6-sol",
-        aliases=("gpt5.6-sol", "gpt-5.6-sol-latest"),
         allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh", "max")),
         variant_efforts=("max", "xhigh", "high", "medium", "low", "none"),
     ),
@@ -87,62 +38,6 @@ _MODEL_SPECS = (
         aliases=("gpt5.6-luna", "gpt-5.6-luna-latest"),
         allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh", "max")),
         variant_efforts=("max", "xhigh", "high", "medium", "low", "none"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.3-codex",
-        upstream_id="gpt-5.3-codex",
-        aliases=("gpt5.3-codex", "gpt-5.3-codex-latest"),
-        allowed_efforts=frozenset(("low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.3-codex-spark",
-        upstream_id="gpt-5.3-codex-spark",
-        aliases=("gpt5.3-codex-spark", "gpt-5.3-codex-spark-latest"),
-        allowed_efforts=frozenset(("low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5-codex",
-        upstream_id="gpt-5-codex",
-        aliases=("gpt5-codex", "gpt-5-codex-latest"),
-        allowed_efforts=DEFAULT_REASONING_EFFORTS,
-        variant_efforts=("high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.2-codex",
-        upstream_id="gpt-5.2-codex",
-        aliases=("gpt5.2-codex", "gpt-5.2-codex-latest"),
-        allowed_efforts=frozenset(("low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.1-codex",
-        upstream_id="gpt-5.1-codex",
-        aliases=(),
-        allowed_efforts=frozenset(("low", "medium", "high")),
-        variant_efforts=("high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.1-codex-max",
-        upstream_id="gpt-5.1-codex-max",
-        aliases=(),
-        allowed_efforts=frozenset(("low", "medium", "high", "xhigh")),
-        variant_efforts=("xhigh", "high", "medium", "low"),
-    ),
-    ModelSpec(
-        public_id="gpt-5.1-codex-mini",
-        upstream_id="gpt-5.1-codex-mini",
-        aliases=(),
-        allowed_efforts=frozenset(("low", "medium", "high")),
-        variant_efforts=(),
-    ),
-    ModelSpec(
-        public_id="codex-mini",
-        upstream_id="codex-mini-latest",
-        aliases=("codex", "codex-mini-latest"),
-        allowed_efforts=DEFAULT_REASONING_EFFORTS,
-        variant_efforts=(),
     ),
 )
 
@@ -180,14 +75,23 @@ def model_spec_for_name(model: str | None) -> ModelSpec | None:
     return _SPECS_BY_UPSTREAM.get(upstream_id)
 
 
+class UnsupportedModelError(ValueError):
+    pass
+
+
 def normalize_model_name(model: str | None, debug_model: str | None = None) -> str:
+    requested_name = model if isinstance(model, str) and model.strip() else "gpt-6-luna"
+    requested_spec = model_spec_for_name(requested_name)
+    if requested_spec is None:
+        raise UnsupportedModelError(f"Model '{requested_name}' is not supported.")
+
     if isinstance(debug_model, str) and debug_model.strip():
-        return debug_model.strip()
-    spec = model_spec_for_name(model)
-    if spec is not None:
-        return spec.upstream_id
-    base, _ = _strip_model_name(model)
-    return base or "gpt-5.4"
+        override_spec = model_spec_for_name(debug_model)
+        if override_spec is None:
+            raise UnsupportedModelError(f"Debug model '{debug_model}' is not supported.")
+        return override_spec.upstream_id
+
+    return requested_spec.upstream_id
 
 
 def allowed_efforts_for_model(model: str | None) -> frozenset[str]:

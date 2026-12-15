@@ -11,6 +11,7 @@ from .config import (
     get_server_api_key_file,
 )
 from .http import build_cors_headers, json_error
+from .model_registry import UnsupportedModelError
 from .routes_openai import openai_bp
 from .routes_ollama import ollama_bp
 from .security import ApiSecurityManager, get_bearer_token, get_request_ip
@@ -54,6 +55,12 @@ def create_app(
     @app.get("/health")
     def health():
         return jsonify({"status": "ok"})
+
+    @app.errorhandler(UnsupportedModelError)
+    def _unsupported_model(error):
+        if flask_request.blueprint == ollama_bp.name:
+            return jsonify({"error": str(error)}), 404
+        return jsonify({"error": {"message": str(error), "code": "model_not_found"}}), 404
 
     @app.before_request
     def _enforce_https():

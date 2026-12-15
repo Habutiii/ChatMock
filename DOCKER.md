@@ -65,7 +65,7 @@ The `data/` folder is bind-mounted into the container at `/app/data`, so both th
 ```bash
 curl -s "http://localhost:${PORT:-9099}/v1/chat/completions" \
    -H 'Content-Type: application/json' \
-   -d '{"model":"gpt-5-codex","messages":[{"role":"user","content":"Hello world!"}]}' | jq .
+   -d '{"model":"gpt-6-luna","messages":[{"role":"user","content":"Hello world!"}]}' | jq .
 ```
 
 Replace `9099` with the `PORT` value configured in `.env` when using a custom port.

@@ -69,23 +69,14 @@ class RouteTests(unittest.TestCase):
         body = response.get_json()
         self.assertEqual(response.status_code, 200)
         model_ids = [item["id"] for item in body["data"]]
-        self.assertIn("gpt-5.4", model_ids)
-        self.assertIn("gpt-5.4-mini", model_ids)
-        self.assertIn("gpt-5.3-codex-spark", model_ids)
-        self.assertIn("gpt-5.6-sol", model_ids)
-        self.assertIn("gpt-5.6-terra", model_ids)
-        self.assertIn("gpt-5.6-luna", model_ids)
+        self.assertCountEqual(model_ids, ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"])
 
     def test_ollama_tags_list(self) -> None:
         response = self.client.get("/api/tags")
         body = response.get_json()
         self.assertEqual(response.status_code, 200)
         model_names = [item["name"] for item in body["models"]]
-        self.assertIn("gpt-5.4", model_names)
-        self.assertIn("gpt-5.4-mini", model_names)
-        self.assertIn("gpt-5.6-sol", model_names)
-        self.assertIn("gpt-5.6-terra", model_names)
-        self.assertIn("gpt-5.6-luna", model_names)
+        self.assertCountEqual(model_names, ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"])
 
     def test_health_remains_open_when_auth_is_configured(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -330,12 +321,12 @@ class RouteTests(unittest.TestCase):
         )
         response = self.client.post(
             "/v1/chat/completions",
-            json={"model": "gpt5.4-mini", "messages": [{"role": "user", "content": "hi"}]},
+            json={"model": "gpt6-luna", "messages": [{"role": "user", "content": "hi"}]},
         )
         body = response.get_json()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(body["choices"][0]["message"]["content"], "hello")
-        self.assertEqual(body["model"], "gpt5.4-mini")
+        self.assertEqual(body["model"], "gpt6-luna")
 
     @patch("chatmock.routes_openai.start_upstream_request")
     def test_chat_completions_forwards_pdf_as_native_input_file(self, mock_start) -> None:
@@ -351,7 +342,7 @@ class RouteTests(unittest.TestCase):
         response = self.client.post(
             "/v1/chat/completions",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "messages": [
                     {
                         "role": "user",
@@ -390,7 +381,7 @@ class RouteTests(unittest.TestCase):
 
     @patch("chatmock.routes_openai.start_upstream_request")
     def test_chat_completions_honors_debug_model_override(self, mock_start) -> None:
-        app = create_app(debug_model="gpt-5.4")
+        app = create_app(debug_model="gpt-5.6-terra")
         client = app.test_client()
         mock_start.return_value = (
             FakeUpstream(
@@ -403,10 +394,10 @@ class RouteTests(unittest.TestCase):
         )
         response = client.post(
             "/v1/chat/completions",
-            json={"model": "gpt-5.3-codex", "messages": [{"role": "user", "content": "hi"}]},
+            json={"model": "gpt-6-luna", "messages": [{"role": "user", "content": "hi"}]},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(mock_start.call_args.args[0], "gpt-5.4")
+        self.assertEqual(mock_start.call_args.args[0], "gpt-5.6-terra")
 
     @patch("chatmock.routes_ollama.start_upstream_request")
     def test_ollama_chat(self, mock_start) -> None:
@@ -421,16 +412,16 @@ class RouteTests(unittest.TestCase):
         )
         response = self.client.post(
             "/api/chat",
-            json={"model": "gpt-5.4", "messages": [{"role": "user", "content": "hi"}], "stream": False},
+            json={"model": "gpt-5.6-terra", "messages": [{"role": "user", "content": "hi"}], "stream": False},
         )
         body = response.get_json()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(body["message"]["content"], "hello")
-        self.assertEqual(body["model"], "gpt-5.4")
+        self.assertEqual(body["model"], "gpt-5.6-terra")
 
     @patch("chatmock.routes_ollama.start_upstream_request")
     def test_ollama_chat_honors_debug_model_override(self, mock_start) -> None:
-        app = create_app(debug_model="gpt-5.4")
+        app = create_app(debug_model="gpt-5.6-terra")
         client = app.test_client()
         mock_start.return_value = (
             FakeUpstream(
@@ -443,12 +434,12 @@ class RouteTests(unittest.TestCase):
         )
         response = client.post(
             "/api/chat",
-            json={"model": "gpt-5.3-codex", "messages": [{"role": "user", "content": "hi"}], "stream": False},
+            json={"model": "gpt-6-luna", "messages": [{"role": "user", "content": "hi"}], "stream": False},
         )
         body = response.get_json()
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(mock_start.call_args.args[0], "gpt-5.4")
-        self.assertEqual(body["model"], "gpt-5.4")
+        self.assertEqual(mock_start.call_args.args[0], "gpt-5.6-terra")
+        self.assertEqual(body["model"], "gpt-5.6-terra")
 
     @patch("chatmock.routes_openai.start_upstream_request")
     def test_chat_completions_fast_mode_sets_priority_service_tier(self, mock_start) -> None:
@@ -464,7 +455,7 @@ class RouteTests(unittest.TestCase):
         response = self.client.post(
             "/v1/chat/completions",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "fast_mode": True,
                 "messages": [{"role": "user", "content": "hi"}],
             },
@@ -488,7 +479,7 @@ class RouteTests(unittest.TestCase):
         response = client.post(
             "/v1/chat/completions",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "fast_mode": False,
                 "messages": [{"role": "user", "content": "hi"}],
             },
@@ -501,7 +492,7 @@ class RouteTests(unittest.TestCase):
         response = self.client.post(
             "/v1/chat/completions",
             json={
-                "model": "gpt-5.3-codex",
+                "model": "gpt-6-luna",
                 "fast_mode": True,
                 "messages": [{"role": "user", "content": "hi"}],
             },
@@ -536,13 +527,13 @@ class RouteTests(unittest.TestCase):
         )
         response = self.client.post(
             "/v1/responses",
-            json={"model": "gpt5.4-mini", "input": "hello"},
+            json={"model": "gpt6-luna", "input": "hello"},
         )
         body = response.get_json()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(body["id"], "resp_123")
         outbound_payload = mock_start.call_args.args[0]
-        self.assertEqual(outbound_payload["model"], "gpt-5.4-mini")
+        self.assertEqual(outbound_payload["model"], "gpt-6-luna")
         self.assertEqual(outbound_payload["store"], False)
         self.assertEqual(
             outbound_payload["input"],
@@ -581,7 +572,7 @@ class RouteTests(unittest.TestCase):
         response = self.client.post(
             "/v1/responses",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "input": [{"type": "message", "role": "user", "content": [pdf_part]}],
             },
         )
@@ -606,7 +597,7 @@ class RouteTests(unittest.TestCase):
             ),
             None,
         )
-        response = self.client.post("/v1/responses", json={"model": "gpt-5.4", "input": "read this"})
+        response = self.client.post("/v1/responses", json={"model": "gpt-5.6-terra", "input": "read this"})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["output_text"], "P12345678")
@@ -626,14 +617,14 @@ class RouteTests(unittest.TestCase):
             ),
             None,
         )
-        response = self.client.post("/v1/responses", json={"model": "gpt-5.4", "input": "read this"})
+        response = self.client.post("/v1/responses", json={"model": "gpt-5.6-terra", "input": "read this"})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["output_text"], "P12345678")
 
     @patch("chatmock.routes_openai.start_upstream_raw_request")
     def test_responses_route_honors_debug_model_override(self, mock_start) -> None:
-        app = create_app(debug_model="gpt-5.4")
+        app = create_app(debug_model="gpt-5.6-terra")
         client = app.test_client()
         mock_start.return_value = (
             FakeUpstream(
@@ -658,11 +649,11 @@ class RouteTests(unittest.TestCase):
         )
         response = client.post(
             "/v1/responses",
-            json={"model": "gpt-5.3-codex", "input": "hello"},
+            json={"model": "gpt-6-luna", "input": "hello"},
         )
         self.assertEqual(response.status_code, 200)
         outbound_payload = mock_start.call_args.args[0]
-        self.assertEqual(outbound_payload["model"], "gpt-5.4")
+        self.assertEqual(outbound_payload["model"], "gpt-5.6-terra")
 
     @patch("chatmock.routes_openai.start_upstream_raw_request")
     def test_responses_route_strips_unsupported_max_output_tokens(self, mock_start) -> None:
@@ -689,7 +680,7 @@ class RouteTests(unittest.TestCase):
         )
         response = self.client.post(
             "/v1/responses",
-            json={"model": "gpt-5.4", "input": "hello", "max_output_tokens": 20},
+            json={"model": "gpt-5.6-terra", "input": "hello", "max_output_tokens": 20},
         )
         self.assertEqual(response.status_code, 200)
         outbound_payload = mock_start.call_args.args[0]
@@ -741,11 +732,11 @@ class RouteTests(unittest.TestCase):
             ),
         ]
 
-        first = self.client.post("/v1/responses", json={"model": "gpt-5.4", "input": "hello"})
+        first = self.client.post("/v1/responses", json={"model": "gpt-5.6-terra", "input": "hello"})
         second = self.client.post(
             "/v1/responses",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "input": [
                     {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
                     {"type": "message", "role": "assistant", "id": "msg_1", "content": [{"type": "output_text", "text": "assistant output"}]},
@@ -805,11 +796,11 @@ class RouteTests(unittest.TestCase):
         ]
 
         headers = {"X-Session-Id": "session-fixed"}
-        first = self.client.post("/v1/responses", json={"model": "gpt-5.4", "input": "hello"}, headers=headers)
+        first = self.client.post("/v1/responses", json={"model": "gpt-5.6-terra", "input": "hello"}, headers=headers)
         second = self.client.post(
             "/v1/responses",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "instructions": "changed",
                 "input": [
                     {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
@@ -866,11 +857,11 @@ class RouteTests(unittest.TestCase):
         ]
 
         headers = {"X-Session-Id": "session-fixed"}
-        first = self.client.post("/v1/responses", json={"model": "gpt-5.4", "input": "hello"}, headers=headers)
+        first = self.client.post("/v1/responses", json={"model": "gpt-5.6-terra", "input": "hello"}, headers=headers)
         second = self.client.post(
             "/v1/responses",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "input": [
                     {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
                     {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "second"}]},
@@ -881,7 +872,7 @@ class RouteTests(unittest.TestCase):
         third = self.client.post(
             "/v1/responses",
             json={
-                "model": "gpt-5.4",
+                "model": "gpt-5.6-terra",
                 "input": [
                     {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
                     {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "second"}]},
@@ -917,7 +908,7 @@ class RouteTests(unittest.TestCase):
         )
         response = self.client.post(
             "/v1/responses",
-            json={"model": "gpt-5.4", "input": "hello", "stream": True},
+            json={"model": "gpt-5.6-terra", "input": "hello", "stream": True},
         )
         self.assertEqual(response.status_code, 200)
         self.assertIn("response.output_text.delta", response.get_data(as_text=True))
@@ -926,7 +917,7 @@ class RouteTests(unittest.TestCase):
     def test_responses_route_rejects_unsupported_explicit_priority(self, mock_start) -> None:
         response = self.client.post(
             "/v1/responses",
-            json={"model": "gpt-5.3-codex", "input": "hello", "service_tier": "priority"},
+            json={"model": "gpt-6-luna", "input": "hello", "service_tier": "priority"},
         )
         body = response.get_json()
         self.assertEqual(response.status_code, 400)
@@ -988,7 +979,7 @@ class RouteTests(unittest.TestCase):
         time.sleep(0.5)
 
         with ws_connect(f"ws://{host}:{port}/v1/responses") as client:
-            client.send(json.dumps({"type": "response.create", "model": "gpt-5.4", "input": "hello", "fast_mode": True}))
+            client.send(json.dumps({"type": "response.create", "model": "gpt-5.6-terra", "input": "hello", "fast_mode": True}))
             first = json.loads(client.recv())
             assistant = json.loads(client.recv())
             second = json.loads(client.recv())
@@ -996,7 +987,7 @@ class RouteTests(unittest.TestCase):
                 json.dumps(
                     {
                         "type": "response.create",
-                        "model": "gpt-5.4",
+                        "model": "gpt-5.6-terra",
                         "fast_mode": True,
                         "input": [
                             {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
@@ -1015,7 +1006,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(third["type"], "response.created")
         self.assertEqual(fourth["type"], "response.completed")
         outbound = json.loads(fake_upstream.sent[0])
-        self.assertEqual(outbound["model"], "gpt-5.4")
+        self.assertEqual(outbound["model"], "gpt-5.6-terra")
         self.assertEqual(outbound["service_tier"], "priority")
         self.assertEqual(outbound["type"], "response.create")
         self.assertEqual(

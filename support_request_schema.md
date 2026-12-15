@@ -43,7 +43,7 @@ This endpoint is reliably supported for normal text chat, image input, streaming
 
 ```json
 {
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "messages": [
     {
       "role": "user",
@@ -57,7 +57,7 @@ This endpoint is reliably supported for normal text chat, image input, streaming
 
 ```json
 {
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "stream": true,
   "messages": [
     {
@@ -72,7 +72,7 @@ This endpoint is reliably supported for normal text chat, image input, streaming
 
 ```json
 {
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "messages": [
     {
       "role": "user",
@@ -97,7 +97,7 @@ This endpoint is reliably supported for normal text chat, image input, streaming
 
 ```json
 {
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "messages": [
     {
       "role": "user",
@@ -181,7 +181,7 @@ Supported minimal request:
 
 ```json
 {
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "input": "Hello"
 }
 ```
@@ -207,7 +207,7 @@ Expected first message:
 ```json
 {
   "type": "response.create",
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "input": "Hello"
 }
 ```
@@ -231,7 +231,7 @@ Supported minimal request:
 
 ```json
 {
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "messages": [
     {
       "role": "user",

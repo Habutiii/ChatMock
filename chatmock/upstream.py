@@ -10,7 +10,6 @@ from flask import Response, current_app, jsonify, make_response
 
 from .config import CHATGPT_RESPONSES_URL, ORIGINATOR
 from .http import build_cors_headers
-from .model_registry import normalize_model_name
 from .session import ensure_session_id
 from flask import request as flask_request
 from .utils import get_codex_user_agent, get_effective_chatgpt_auth, resolve_installation_id

@@ -9,7 +9,7 @@ from flask import Blueprint, Response, current_app, jsonify, make_response, requ
 from .fast_mode import resolve_service_tier
 from .limits import record_rate_limits_from_response
 from .http import build_cors_headers
-from .model_registry import list_public_models
+from .model_registry import list_public_models, normalize_model_name
 from .responses_api import (
     ResponsesRequestError,
     aggregate_response_from_sse,
@@ -29,7 +29,7 @@ from .session import (
     note_responses_stream_event,
     prepare_responses_request_for_session,
 )
-from .upstream import normalize_model_name, start_upstream_raw_request, start_upstream_request
+from .upstream import start_upstream_raw_request, start_upstream_request
 from .utils import (
     convert_chat_messages_to_responses_input,
     convert_tools_chat_to_responses,

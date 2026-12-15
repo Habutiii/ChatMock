@@ -101,16 +101,11 @@ Use `GET /v1/models` to list the model IDs exposed by your ChatMock server, incl
 curl -fsS http://127.0.0.1:9099/v1/models
 ```
 
-If inbound auth is enabled, add `-H "Authorization: Bearer $CHATMOCK_API_KEY"` with `CHATMOCK_API_KEY` set to your ChatMock bearer token. Ollama clients can use `GET /api/tags`. These endpoints list the local registry. Upstream account access is determined when you send a model request.
+If inbound auth is enabled, add `-H "Authorization: Bearer $CHATMOCK_API_KEY"` with `CHATMOCK_API_KEY` set to your ChatMock bearer token. Ollama clients can use `GET /api/tags`. These endpoints list the local registry. ChatMock rejects model IDs outside this registry. Upstream account access is determined when you send a model request.
 
-- `gpt-6-luna`
-- `gpt-5.6-sol`
+- `gpt-6-luna` (default)
 - `gpt-5.6-terra`
 - `gpt-5.6-luna`
-- `gpt-5.5`
-- `gpt-5.4`
-- `gpt-5.4-mini`
-- `gpt-5.3-codex-spark`
 
 <br>
 
@@ -162,7 +157,7 @@ python -m pip install -e .
 
 ```json
 {
-  "model": "gpt-5.4",
+  "model": "gpt-6-luna",
   "messages": [{"role": "user", "content": "latest news on ..."}],
   "responses_tools": [{"type": "web_search"}],
   "responses_tool_choice": "auto"
@@ -178,7 +173,7 @@ ChatMock forwards PDFs to the upstream Responses API without converting pages to
 
 ```json
 {
-  "model": "gpt-5.4",
+  "model": "gpt-6-luna",
   "input": [{
     "role": "user",
     "content": [
@@ -202,7 +197,7 @@ For `/v1/chat/completions`, use `{"type":"file","file":{...}}` in a user message
 
 ```json
 {
-  "model": "gpt-5.4",
+  "model": "gpt-6-luna",
   "input": "summarize this",
   "fast_mode": true
 }

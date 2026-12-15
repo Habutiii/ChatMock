@@ -108,7 +108,7 @@ def main() -> int:
                 method="POST",
                 token=args.token,
                 payload={
-                    "model": "gpt-5.4-mini",
+                    "model": "gpt-6-luna",
                     "messages": [{"role": "user", "content": "What is today's date? Reply with the date only."}],
                 },
                 timeout=60.0,
