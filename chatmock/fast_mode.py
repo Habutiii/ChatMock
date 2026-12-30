@@ -6,7 +6,7 @@ from typing import Any
 from .model_registry import normalize_model_name
 
 
-PRIORITY_SUPPORTED_MODELS = frozenset(("gpt-5.6-terra", "gpt-5.6-luna"))
+PRIORITY_SUPPORTED_MODELS = frozenset()
 
 _TRUE_STRINGS = {"1", "true", "yes", "on"}
 _FALSE_STRINGS = {"0", "false", "no", "off"}

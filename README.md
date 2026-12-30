@@ -104,8 +104,8 @@ curl -fsS http://127.0.0.1:9099/v1/models
 If inbound auth is enabled, add `-H "Authorization: Bearer $CHATMOCK_API_KEY"` with `CHATMOCK_API_KEY` set to your ChatMock bearer token. Ollama clients can use `GET /api/tags`. These endpoints list the local registry. ChatMock rejects model IDs outside this registry. Upstream account access is determined when you send a model request.
 
 - `gpt-6-luna` (default)
-- `gpt-5.6-terra`
-- `gpt-5.6-luna`
+- `gpt-6.1-terra`
+- `gpt-6.2-sol`
 
 <br>
 
@@ -189,19 +189,6 @@ ChatMock forwards PDFs to the upstream Responses API without converting pages to
 ```
 
 For `/v1/chat/completions`, use `{"type":"file","file":{...}}` in a user message; ChatMock converts it to `input_file` for the upstream Responses API.
-
-</details>
-
-<details>
-<summary><b>Fast mode in a request</b></summary>
-
-```json
-{
-  "model": "gpt-6-luna",
-  "input": "summarize this",
-  "fast_mode": true
-}
-```
 
 </details>
 

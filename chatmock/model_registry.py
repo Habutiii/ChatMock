@@ -26,18 +26,18 @@ _MODEL_SPECS = (
         variant_efforts=("max", "xhigh", "high", "medium", "low", "none"),
     ),
     ModelSpec(
-        public_id="gpt-5.6-terra",
-        upstream_id="gpt-5.6-terra",
-        aliases=("gpt5.6-terra", "gpt-5.6-terra-latest"),
+        public_id="gpt-6.1-terra",
+        upstream_id="gpt-6.1-terra",
+        aliases=("gpt6.1-terra", "gpt-6.1-terra-latest"),
         allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh", "max")),
         variant_efforts=("max", "xhigh", "high", "medium", "low", "none"),
     ),
     ModelSpec(
-        public_id="gpt-5.6-luna",
-        upstream_id="gpt-5.6-luna",
-        aliases=("gpt5.6-luna", "gpt-5.6-luna-latest"),
-        allowed_efforts=frozenset(("none", "low", "medium", "high", "xhigh", "max")),
-        variant_efforts=("max", "xhigh", "high", "medium", "low", "none"),
+        public_id="gpt-6.2-sol",
+        upstream_id="gpt-6.2-sol",
+        aliases=("gpt6.2-sol", "gpt-6.2-sol-latest"),
+        allowed_efforts=frozenset(("low", "medium", "high", "xhigh", "max")),
+        variant_efforts=("max", "xhigh", "high", "medium", "low"),
     ),
 )
 
