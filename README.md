@@ -59,7 +59,7 @@ If you want ChatMock itself to reject plaintext requests, enable:
 CHATMOCK_REQUIRE_HTTPS=true
 ```
 
-When this is enabled, plain `http://` requests return `426 Upgrade Required`. HTTPS requests are accepted directly or through a reverse proxy that sets `X-Forwarded-Proto: https`.
+When this is enabled, plain HTTP requests return `426 Upgrade Required`. For Cloudflare Tunnel, see [Tunnel setup](DOCKER.md#cloudflare-tunnel) to trust HTTPS metadata and apply brute-force blocking to each visitor.
 
 <br>
 
@@ -106,6 +106,10 @@ If inbound auth is enabled, add `-H "Authorization: Bearer $CHATMOCK_API_KEY"` w
 - `gpt-6-luna` (default)
 - `gpt-6.1-terra`
 - `gpt-6.2-sol`
+
+### Upstream fixes from v1.41
+
+This fork includes the chat request and usage fixes from [upstream #120](https://github.com/RayBytes/ChatMock/pull/120) and the non-streaming Responses output ordering fix from [upstream #121](https://github.com/RayBytes/ChatMock/pull/121). The model list above is maintained by this fork.
 
 <br>
 

@@ -3,11 +3,15 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import logging
+import os
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import time
 
 
@@ -34,7 +38,7 @@ class ApiSecurityManager:
         self.window_seconds = max(1, int(window_seconds))
         self.blacklist_path = Path(blacklist_path)
         self._lock = threading.Lock()
-        self._failed_attempts: dict[str, list[float]] = {}
+        self._failed_attempts: OrderedDict[str, list[float]] = OrderedDict()
         self._blacklisted_ips = self._load_blacklist()
 
     @property
@@ -43,11 +47,14 @@ class ApiSecurityManager:
             return True
         return self.api_key_file is not None
 
-    def authorize(self, provided_token: str | None, client_ip: str | None) -> AuthDecision:
+    def authorize(
+        self, provided_token: str | None, client_ip: str | None, *, allow_local_exemption: bool = True
+    ) -> AuthDecision:
         if not self.enabled:
             return AuthDecision(True)
 
-        ip = (client_ip or "unknown").strip() or "unknown"
+        ip = canonical_ip(client_ip) or "unknown"
+        exempt = allow_local_exemption and _is_blacklist_exempt_ip(ip)
         valid_tokens = self._get_valid_tokens()
 
         if not valid_tokens:
@@ -58,24 +65,40 @@ class ApiSecurityManager:
             )
 
         with self._lock:
-            if ip in self._blacklisted_ips and not _is_blacklist_exempt_ip(ip):
+            if ip in self._blacklisted_ips and not exempt:
                 return AuthDecision(False, status_code=403, message="IP address is blacklisted.")
 
             if provided_token and self._matches_token(provided_token, valid_tokens):
-                self._failed_attempts.pop(ip, None)
                 return AuthDecision(True)
 
+            if exempt:
+                return AuthDecision(False, status_code=401, message="Missing or invalid Authorization bearer token.")
+
             failures = self._prune_failures(ip)
-            failures.append(time())
+            now = time()
+            while self._failed_attempts:
+                oldest = next(iter(self._failed_attempts.values()))
+                if oldest[-1] >= now - self.window_seconds:
+                    break
+                self._failed_attempts.popitem(last=False)
+            if ip not in self._failed_attempts and len(self._failed_attempts) >= 10_000:
+                return AuthDecision(False, status_code=429, message="Too many authentication attempts.")
+            failures.append(now)
             count = len(failures)
             self._failed_attempts[ip] = failures
+            self._failed_attempts.move_to_end(ip)
 
-            if count >= self.blacklist_attempts and not _is_blacklist_exempt_ip(ip):
+            if count >= self.blacklist_attempts:
+                self._failed_attempts.pop(ip, None)
                 self._blacklisted_ips[ip] = {
                     "blocked_at": datetime.now(UTC).isoformat(),
                     "failures": count,
                 }
-                self._persist_blacklist()
+                try:
+                    self._persist_blacklist()
+                except OSError:
+                    # Continue enforcing the block in memory if storage is unavailable.
+                    logging.getLogger(__name__).exception("Unable to persist IP blacklist")
                 return AuthDecision(False, status_code=403, message="IP address has been blacklisted after repeated failed authentication attempts.")
 
             return AuthDecision(False, status_code=401, message="Missing or invalid Authorization bearer token.")
@@ -104,8 +127,9 @@ class ApiSecurityManager:
         return tokens
 
     def _matches_token(self, provided_token: str, valid_tokens: tuple[str, ...]) -> bool:
+        encoded = provided_token.encode("utf-8")
         for token in valid_tokens:
-            if hmac.compare_digest(provided_token, token):
+            if hmac.compare_digest(encoded, token.encode("utf-8")):
                 return True
         return False
 
@@ -126,10 +150,13 @@ class ApiSecurityManager:
         except Exception:
             return {}
 
-        ips = data.get("ips")
+        ips = data.get("ips") if isinstance(data, dict) else None
         if not isinstance(ips, dict):
             return {}
-        return {str(ip): value for ip, value in ips.items() if isinstance(value, dict)}
+        return {
+            address: value for ip, value in ips.items()
+            if isinstance(value, dict) and (address := canonical_ip(ip)) is not None
+        }
 
     def _persist_blacklist(self) -> None:
         self.blacklist_path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,11 +164,29 @@ class ApiSecurityManager:
             "updated_at": datetime.now(UTC).isoformat(),
             "ips": self._blacklisted_ips,
         }
-        self.blacklist_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        temporary_path = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.blacklist_path.parent, delete=False) as handle:
+                temporary_path = Path(handle.name)
+                json.dump(payload, handle, indent=2, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temporary_path.replace(self.blacklist_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
 
-def get_request_ip(headers: dict[str, str] | object, remote_addr: str | None) -> str:
-    return (remote_addr or "unknown").strip() or "unknown"
+def canonical_ip(value: str | None) -> str | None:
+    if not value or "%" in value:
+        return None
+    try:
+        ip = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ip)
 
 
 def _is_loopback_ip(ip: str) -> bool:

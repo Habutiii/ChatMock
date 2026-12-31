@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+from typing import Any
+
 from flask import Response, jsonify, request
+
+
+def log_payload_metadata(label: str, payload: Any) -> None:
+    kind = "error" if isinstance(payload, dict) and "error" in payload else "message"
+    print(f"{label} ({kind})")
 
 
 def build_cors_headers() -> dict:

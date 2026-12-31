@@ -89,6 +89,22 @@ def get_require_https() -> bool:
     return _get_bool_env("CHATMOCK_REQUIRE_HTTPS", False)
 
 
+def get_cloudflare_tunnel_peers() -> frozenset[str]:
+    from .security import canonical_ip
+
+    raw = os.getenv("CHATMOCK_CF_TUNNEL_PEERS", "").strip()
+    if not raw:
+        return frozenset()
+    peers = [canonical_ip(part.strip()) for part in raw.split(",")]
+    if any(peer is None for peer in peers):
+        raise ValueError("CHATMOCK_CF_TUNNEL_PEERS must contain literal IP addresses")
+    return frozenset(peer for peer in peers if peer is not None)
+
+
+def get_request_size_limit() -> int:
+    return max(1024, _get_int_env("CHATMOCK_MAX_REQUEST_BYTES", 32 * 1024 * 1024))
+
+
 def get_auth_blacklist_path() -> Path:
     configured = (os.getenv("CHATMOCK_AUTH_BLACKLIST_PATH") or "").strip()
     if configured:

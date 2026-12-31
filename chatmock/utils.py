@@ -142,8 +142,24 @@ def convert_chat_messages_to_responses_input(messages: List[Dict[str, Any]]) -> 
         except Exception:
             return url
 
+    # Preserve the existing chat behavior for system messages that weren't
+    # extracted into top-level instructions.
+    system_index = next(
+        (i for i, message in enumerate(messages) if isinstance(message, dict) and message.get("role") == "system"),
+        None,
+    )
+    if system_index is not None:
+        system_message = messages[system_index]
+        messages = [
+            {"role": "user", "content": system_message.get("content")},
+            *messages[:system_index],
+            *messages[system_index + 1:],
+        ]
+
     input_items: List[Dict[str, Any]] = []
     for message in messages:
+        if not isinstance(message, dict):
+            continue
         role = message.get("role")
         if role == "system":
             continue
@@ -258,6 +274,54 @@ def extract_chat_instructions(
         else:
             conversation.append(message)
     return "\n\n".join(instructions) or None, conversation
+
+
+def convert_tool_choice_chat_to_responses(tool_choice: Any) -> Any:
+    """Map a Chat Completions tool_choice onto the flat Responses spelling."""
+
+    if not isinstance(tool_choice, dict):
+        return tool_choice
+    kind = tool_choice.get("type")
+    if kind == "function":
+        fn = tool_choice.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            return {"type": "function", "name": fn["name"]}
+        return tool_choice
+    if kind == "allowed_tools" and isinstance(tool_choice.get("allowed_tools"), dict):
+        body = tool_choice["allowed_tools"]
+        out: Dict[str, Any] = {"type": "allowed_tools"}
+        if isinstance(body.get("mode"), str):
+            out["mode"] = body["mode"]
+        tools = body.get("tools")
+        if isinstance(tools, list):
+            out["tools"] = [convert_tool_choice_chat_to_responses(t) for t in tools if isinstance(t, dict)]
+        return out
+    return tool_choice
+
+
+def convert_usage_responses_to_chat(usage: Any) -> Dict[str, Any] | None:
+    """Map a Responses usage object onto the Chat Completions usage shape."""
+
+    if not isinstance(usage, dict):
+        return None
+    try:
+        prompt_tokens = int(usage.get("input_tokens") or 0)
+        completion_tokens = int(usage.get("output_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+    except Exception:
+        return None
+    out: Dict[str, Any] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+    }
+    input_details = usage.get("input_tokens_details")
+    if isinstance(input_details, dict) and isinstance(input_details.get("cached_tokens"), int):
+        out["prompt_tokens_details"] = {"cached_tokens": input_details["cached_tokens"]}
+    output_details = usage.get("output_tokens_details")
+    if isinstance(output_details, dict) and isinstance(output_details.get("reasoning_tokens"), int):
+        out["completion_tokens_details"] = {"reasoning_tokens": output_details["reasoning_tokens"]}
+    return out
 
 
 def convert_tools_chat_to_responses(tools: Any) -> List[Dict[str, Any]]:
@@ -514,17 +578,8 @@ def sse_translate_chat(
         else:
             return "{}"
     
-    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, int] | None:
-        try:
-            usage = (evt.get("response") or {}).get("usage")
-            if not isinstance(usage, dict):
-                return None
-            pt = int(usage.get("input_tokens") or 0)
-            ct = int(usage.get("output_tokens") or 0)
-            tt = int(usage.get("total_tokens") or (pt + ct))
-            return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
-        except Exception:
-            return None
+    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, Any] | None:
+        return convert_usage_responses_to_chat((evt.get("response") or {}).get("usage"))
     try:
         try:
             line_iterator = upstream.iter_lines(decode_unicode=False)
@@ -543,8 +598,6 @@ def sse_translate_chat(
                     if isinstance(raw, (bytes, bytearray))
                     else raw
                 )
-                if verbose and vlog:
-                    vlog(line)
                 if not line.startswith("data: "):
                     continue
                 data = line[len("data: ") :].strip()
@@ -575,7 +628,7 @@ def sse_translate_chat(
                     call_id = evt.get("item_id") or "ws_call"
                     if verbose and vlog:
                         try:
-                            vlog(f"CM_TOOLS {kind} id={call_id} -> tool_calls(web_search)")
+                            vlog("CM_TOOLS web_search event")
                         except Exception:
                             pass
                     item = evt.get('item') if isinstance(evt.get('item'), dict) else {}
@@ -674,7 +727,7 @@ def sse_translate_chat(
                         args = "{}"
                     if item.get("type") == "web_search_call" and verbose and vlog:
                         try:
-                            vlog(f"CM_TOOLS response.output_item.done web_search_call id={call_id} has_args={bool(args)}")
+                            vlog("CM_TOOLS web_search output item completed")
                         except Exception:
                             pass
                     if call_id not in ws_index:
@@ -870,24 +923,13 @@ def sse_translate_text(upstream, model: str, created: int, verbose: bool = False
     response_id = "cmpl-stream"
     upstream_usage = None
     
-    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, int] | None:
-        try:
-            usage = (evt.get("response") or {}).get("usage")
-            if not isinstance(usage, dict):
-                return None
-            pt = int(usage.get("input_tokens") or 0)
-            ct = int(usage.get("output_tokens") or 0)
-            tt = int(usage.get("total_tokens") or (pt + ct))
-            return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
-        except Exception:
-            return None
+    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, Any] | None:
+        return convert_usage_responses_to_chat((evt.get("response") or {}).get("usage"))
     try:
         for raw_line in upstream.iter_lines(decode_unicode=False):
             if not raw_line:
                 continue
             line = raw_line.decode("utf-8", errors="ignore") if isinstance(raw_line, (bytes, bytearray)) else raw_line
-            if verbose and vlog:
-                vlog(line)
             if not line.startswith("data: "):
                 continue
             data = line[len("data: "):].strip()

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 import threading
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
@@ -15,6 +17,29 @@ _ORDER: List[str] = []
 _MAX_ENTRIES = 10000
 _RESPONSES_SESSION_STATE: Dict[str, "_ResponsesSessionState"] = {}
 _RESPONSES_ORDER: List[str] = []
+_RESPONSE_OWNERS: OrderedDict[tuple[bytes, str], None] = OrderedDict()
+
+
+def scoped_session_id(session_id: str, auth_scope: bytes | None) -> str:
+    if auth_scope is None:
+        return session_id
+    return hmac.digest(auth_scope, session_id.encode("utf-8"), "sha256").hex()
+
+
+def remember_response_owner(auth_scope: bytes | None, response_id: Any) -> None:
+    if auth_scope is None or not isinstance(response_id, str) or not response_id or len(response_id) > 512:
+        return
+    key = (auth_scope, response_id)
+    with _LOCK:
+        _RESPONSE_OWNERS[key] = None
+        _RESPONSE_OWNERS.move_to_end(key)
+        if len(_RESPONSE_OWNERS) > _MAX_ENTRIES:
+            _RESPONSE_OWNERS.popitem(last=False)
+
+
+def owns_response(auth_scope: bytes, response_id: str) -> bool:
+    with _LOCK:
+        return (auth_scope, response_id) in _RESPONSE_OWNERS
 
 
 @dataclass(frozen=True)
@@ -310,3 +335,4 @@ def reset_session_state() -> None:
         _ORDER.clear()
         _RESPONSES_SESSION_STATE.clear()
         _RESPONSES_ORDER.clear()
+        _RESPONSE_OWNERS.clear()

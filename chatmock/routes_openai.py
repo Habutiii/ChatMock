@@ -4,11 +4,11 @@ import json
 import time
 from typing import Any, Dict, List
 
-from flask import Blueprint, Response, current_app, jsonify, make_response, request
+from flask import Blueprint, Response, current_app, g, jsonify, make_response, request
 
 from .fast_mode import resolve_service_tier
 from .limits import record_rate_limits_from_response
-from .http import build_cors_headers
+from .http import build_cors_headers, log_payload_metadata
 from .model_registry import list_public_models, normalize_model_name
 from .responses_api import (
     ResponsesRequestError,
@@ -23,53 +23,20 @@ from .reasoning import (
     build_reasoning_param,
     extract_reasoning_from_model_name,
 )
-from .session import (
-    clear_responses_reuse_state,
-    note_responses_final_response,
-    note_responses_stream_event,
-    prepare_responses_request_for_session,
-)
+from .session import remember_response_owner
 from .upstream import start_upstream_raw_request, start_upstream_request
 from .utils import (
     convert_chat_messages_to_responses_input,
-    extract_chat_instructions,
+    convert_tool_choice_chat_to_responses,
+    convert_usage_responses_to_chat,
     convert_tools_chat_to_responses,
+    extract_chat_instructions,
     sse_translate_chat,
     sse_translate_text,
 )
 
 
 openai_bp = Blueprint("openai", __name__)
-
-
-def _log_json(prefix: str, payload: Any) -> None:
-    try:
-        print(f"{prefix}\n{json.dumps(payload, indent=2, ensure_ascii=False)}")
-    except Exception:
-        try:
-            print(f"{prefix}\n{payload}")
-        except Exception:
-            pass
-
-
-def _wrap_stream_logging(label: str, iterator, enabled: bool):
-    if not enabled:
-        return iterator
-
-    def _gen():
-        for chunk in iterator:
-            try:
-                text = (
-                    chunk.decode("utf-8", errors="replace")
-                    if isinstance(chunk, (bytes, bytearray))
-                    else str(chunk)
-                )
-                print(f"{label}\n{text}")
-            except Exception:
-                pass
-            yield chunk
-
-    return _gen()
 
 
 def _service_tier_from_payload(
@@ -89,7 +56,7 @@ def _service_tier_from_payload(
     if resolution.error_message:
         err = {"error": {"message": resolution.error_message}}
         if verbose:
-            _log_json("OUT POST service_tier resolution", err)
+            log_payload_metadata("OUT POST service_tier resolution", err)
         resp = make_response(jsonify(err), 400)
         for k, v in build_cors_headers().items():
             resp.headers.setdefault(k, v)
@@ -107,10 +74,7 @@ def chat_completions() -> Response:
 
     raw = request.get_data(cache=True, as_text=True) or ""
     if verbose:
-        try:
-            print("IN POST /v1/chat/completions\n" + raw)
-        except Exception:
-            pass
+        print("IN POST /v1/chat/completions")
     try:
         payload = json.loads(raw) if raw else {}
     except Exception:
@@ -119,7 +83,7 @@ def chat_completions() -> Response:
         except Exception:
             err = {"error": {"message": "Invalid JSON body"}}
             if verbose:
-                _log_json("OUT POST /v1/chat/completions", err)
+                log_payload_metadata("OUT POST /v1/chat/completions", err)
             return jsonify(err), 400
 
     requested_model = payload.get("model")
@@ -134,22 +98,15 @@ def chat_completions() -> Response:
     if not isinstance(messages, list):
         err = {"error": {"message": "Request must include messages: []"}}
         if verbose:
-            _log_json("OUT POST /v1/chat/completions", err)
+            log_payload_metadata("OUT POST /v1/chat/completions", err)
         return jsonify(err), 400
 
-    instructions, messages = extract_chat_instructions(model, messages)
-    if isinstance(messages, list):
-        sys_idx = next((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "system"), None)
-        if isinstance(sys_idx, int):
-            sys_msg = messages.pop(sys_idx)
-            content = sys_msg.get("content") if isinstance(sys_msg, dict) else ""
-            messages.insert(0, {"role": "user", "content": content})
     is_stream = bool(payload.get("stream"))
     stream_options = payload.get("stream_options") if isinstance(payload.get("stream_options"), dict) else {}
     include_usage = bool(stream_options.get("include_usage", False))
 
     tools_responses = convert_tools_chat_to_responses(payload.get("tools"))
-    tool_choice = payload.get("tool_choice", "auto")
+    tool_choice = convert_tool_choice_chat_to_responses(payload.get("tool_choice", "auto"))
     parallel_tool_calls = bool(payload.get("parallel_tool_calls", False))
     responses_tools_payload = payload.get("responses_tools") if isinstance(payload.get("responses_tools"), list) else []
     extra_tools: List[Dict[str, Any]] = []
@@ -166,7 +123,7 @@ def chat_completions() -> Response:
                     }
                 }
                 if verbose:
-                    _log_json("OUT POST /v1/chat/completions", err)
+                    log_payload_metadata("OUT POST /v1/chat/completions", err)
                 return jsonify(err), 400
             extra_tools.append(_t)
 
@@ -185,7 +142,7 @@ def chat_completions() -> Response:
             if size > MAX_TOOLS_BYTES:
                 err = {"error": {"message": "responses_tools too large", "code": "RESPONSES_TOOLS_TOO_LARGE"}}
                 if verbose:
-                    _log_json("OUT POST /v1/chat/completions", err)
+                    log_payload_metadata("OUT POST /v1/chat/completions", err)
                 return jsonify(err), 400
             had_responses_tools = True
             tools_responses = (tools_responses or []) + extra_tools
@@ -194,6 +151,7 @@ def chat_completions() -> Response:
     if isinstance(responses_tool_choice, str) and responses_tool_choice in ("auto", "none"):
         tool_choice = responses_tool_choice
 
+    instructions, messages = extract_chat_instructions(model, messages)
     input_items = convert_chat_messages_to_responses_input(messages)
     if not input_items and isinstance(payload.get("prompt"), str) and payload.get("prompt").strip():
         input_items = [
@@ -212,15 +170,17 @@ def chat_completions() -> Response:
     if tier_error is not None:
         return tier_error
 
+    text_verbosity = payload.get("verbosity") if isinstance(payload.get("verbosity"), str) else None
     upstream, error_resp = start_upstream_request(
         model,
         input_items,
-        instructions=instructions,
         tools=tools_responses,
         tool_choice=tool_choice,
         parallel_tool_calls=parallel_tool_calls,
         reasoning_param=reasoning_param,
         service_tier=service_tier,
+        instructions=instructions,
+        text_verbosity=text_verbosity,
     )
     if error_resp is not None:
         if verbose:
@@ -231,7 +191,7 @@ def chat_completions() -> Response:
                         parsed = json.loads(body)
                     except Exception:
                         parsed = body
-                    _log_json("OUT POST /v1/chat/completions", parsed)
+                    log_payload_metadata("OUT POST /v1/chat/completions", parsed)
             except Exception:
                 pass
         return error_resp
@@ -249,16 +209,17 @@ def chat_completions() -> Response:
             if verbose:
                 print("[Passthrough] Upstream rejected tools; retrying without extra tools (args redacted)")
             base_tools_only = convert_tools_chat_to_responses(payload.get("tools"))
-            safe_choice = payload.get("tool_choice", "auto")
+            safe_choice = convert_tool_choice_chat_to_responses(payload.get("tool_choice", "auto"))
             upstream2, err2 = start_upstream_request(
                 model,
                 input_items,
-                instructions=instructions,
                 tools=base_tools_only,
                 tool_choice=safe_choice,
                 parallel_tool_calls=parallel_tool_calls,
                 reasoning_param=reasoning_param,
                 service_tier=service_tier,
+                instructions=instructions,
+                text_verbosity=text_verbosity,
             )
             record_rate_limits_from_response(upstream2)
             if err2 is None and upstream2 is not None and upstream2.status_code < 400:
@@ -271,14 +232,14 @@ def chat_completions() -> Response:
                     }
                 }
                 if verbose:
-                    _log_json("OUT POST /v1/chat/completions", err)
+                    log_payload_metadata("OUT POST /v1/chat/completions", err)
                 return jsonify(err), (upstream2.status_code if upstream2 is not None else upstream.status_code)
         else:
             if verbose:
                 print("Upstream error status=", upstream.status_code)
             err = {"error": {"message": (err_body.get("error", {}) or {}).get("message", "Upstream error")}}
             if verbose:
-                _log_json("OUT POST /v1/chat/completions", err)
+                log_payload_metadata("OUT POST /v1/chat/completions", err)
             return jsonify(err), upstream.status_code
 
     if is_stream:
@@ -293,7 +254,6 @@ def chat_completions() -> Response:
             reasoning_compat=reasoning_compat,
             include_usage=include_usage,
         )
-        stream_iter = _wrap_stream_logging("STREAM OUT /v1/chat/completions", stream_iter, verbose)
         resp = Response(
             stream_iter,
             status=upstream.status_code,
@@ -310,19 +270,10 @@ def chat_completions() -> Response:
     response_id = "chatcmpl"
     tool_calls: List[Dict[str, Any]] = []
     error_message: str | None = None
-    usage_obj: Dict[str, int] | None = None
+    usage_obj: Dict[str, Any] | None = None
 
-    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, int] | None:
-        try:
-            usage = (evt.get("response") or {}).get("usage")
-            if not isinstance(usage, dict):
-                return None
-            pt = int(usage.get("input_tokens") or 0)
-            ct = int(usage.get("output_tokens") or 0)
-            tt = int(usage.get("total_tokens") or (pt + ct))
-            return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
-        except Exception:
-            return None
+    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, Any] | None:
+        return convert_usage_responses_to_chat((evt.get("response") or {}).get("usage"))
     try:
         for raw in upstream.iter_lines(decode_unicode=False):
             if not raw:
@@ -397,7 +348,7 @@ def chat_completions() -> Response:
         **({"usage": usage_obj} if usage_obj else {}),
     }
     if verbose:
-        _log_json("OUT POST /v1/chat/completions", completion)
+        log_payload_metadata("OUT POST /v1/chat/completions", completion)
     resp = make_response(jsonify(completion), upstream.status_code)
     for k, v in build_cors_headers().items():
         resp.headers.setdefault(k, v)
@@ -413,16 +364,13 @@ def completions() -> Response:
 
     raw = request.get_data(cache=True, as_text=True) or ""
     if verbose:
-        try:
-            print("IN POST /v1/completions\n" + raw)
-        except Exception:
-            pass
+        print("IN POST /v1/completions")
     try:
         payload = json.loads(raw) if raw else {}
     except Exception:
         err = {"error": {"message": "Invalid JSON body"}}
         if verbose:
-            _log_json("OUT POST /v1/completions", err)
+            log_payload_metadata("OUT POST /v1/completions", err)
         return jsonify(err), 400
 
     requested_model = payload.get("model")
@@ -465,7 +413,7 @@ def completions() -> Response:
                         parsed = json.loads(body)
                     except Exception:
                         parsed = body
-                    _log_json("OUT POST /v1/completions", parsed)
+                    log_payload_metadata("OUT POST /v1/completions", parsed)
             except Exception:
                 pass
         return error_resp
@@ -480,7 +428,7 @@ def completions() -> Response:
             err_body = {"raw": upstream.text}
         err = {"error": {"message": (err_body.get("error", {}) or {}).get("message", "Upstream error")}}
         if verbose:
-            _log_json("OUT POST /v1/completions", err)
+            log_payload_metadata("OUT POST /v1/completions", err)
         return jsonify(err), upstream.status_code
 
     if stream_req:
@@ -494,7 +442,6 @@ def completions() -> Response:
             vlog=(print if verbose_obfuscation else None),
             include_usage=include_usage,
         )
-        stream_iter = _wrap_stream_logging("STREAM OUT /v1/completions", stream_iter, verbose)
         resp = Response(
             stream_iter,
             status=upstream.status_code,
@@ -507,18 +454,9 @@ def completions() -> Response:
 
     full_text = ""
     response_id = "cmpl"
-    usage_obj: Dict[str, int] | None = None
-    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, int] | None:
-        try:
-            usage = (evt.get("response") or {}).get("usage")
-            if not isinstance(usage, dict):
-                return None
-            pt = int(usage.get("input_tokens") or 0)
-            ct = int(usage.get("output_tokens") or 0)
-            tt = int(usage.get("total_tokens") or (pt + ct))
-            return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
-        except Exception:
-            return None
+    usage_obj: Dict[str, Any] | None = None
+    def _extract_usage(evt: Dict[str, Any]) -> Dict[str, Any] | None:
+        return convert_usage_responses_to_chat((evt.get("response") or {}).get("usage"))
     try:
         for raw_line in upstream.iter_lines(decode_unicode=False):
             if not raw_line:
@@ -559,7 +497,7 @@ def completions() -> Response:
         **({"usage": usage_obj} if usage_obj else {}),
     }
     if verbose:
-        _log_json("OUT POST /v1/completions", completion)
+        log_payload_metadata("OUT POST /v1/completions", completion)
     resp = make_response(jsonify(completion), upstream.status_code)
     for k, v in build_cors_headers().items():
         resp.headers.setdefault(k, v)
@@ -571,49 +509,48 @@ def responses_create() -> Response:
     verbose = bool(current_app.config.get("VERBOSE"))
     raw = request.get_data(cache=True, as_text=True) or ""
     if verbose:
-        try:
-            print("IN POST /v1/responses\n" + raw)
-        except Exception:
-            pass
+        print("IN POST /v1/responses")
 
     try:
         payload = json.loads(raw) if raw else {}
     except Exception:
         err = {"error": {"message": "Invalid JSON body"}}
         if verbose:
-            _log_json("OUT POST /v1/responses", err)
+            log_payload_metadata("OUT POST /v1/responses", err)
         return jsonify(err), 400
 
     if not isinstance(payload, dict):
         err = {"error": {"message": "Request body must be a JSON object"}}
         if verbose:
-            _log_json("OUT POST /v1/responses", err)
+            log_payload_metadata("OUT POST /v1/responses", err)
         return jsonify(err), 400
 
+    auth_scope = getattr(g, "auth_session_scope", None)
     try:
         normalized = normalize_responses_payload(
             payload,
             config=current_app.config,
             client_session_id=extract_client_session_id(request.headers),
+            auth_scope=auth_scope,
         )
     except ResponsesRequestError as exc:
         err: Dict[str, Any] = {"error": {"message": str(exc)}}
         if exc.code:
             err["error"]["code"] = exc.code
         if verbose:
-            _log_json("OUT POST /v1/responses", err)
+            log_payload_metadata("OUT POST /v1/responses", err)
         return jsonify(err), exc.status_code
 
     if normalized.service_tier_resolution.warning_message and verbose:
         print(f"[FastMode] {normalized.service_tier_resolution.warning_message}")
 
-    prepared = prepare_responses_request_for_session(
-        normalized.session_id,
-        normalized.payload,
-        allow_previous_response_id=False,
-    )
-    stream_req = bool(prepared.payload.get("stream", False))
-    upstream_payload = dict(prepared.payload)
+    def track_response_owner(event: Dict[str, Any]) -> None:
+        response = event.get("response")
+        if event.get("type") == "response.completed" and isinstance(response, dict):
+            remember_response_owner(auth_scope, response.get("id"))
+
+    stream_req = bool(normalized.payload.get("stream", False))
+    upstream_payload = dict(normalized.payload)
     upstream_payload["stream"] = True
     upstream, error_resp = start_upstream_raw_request(
         upstream_payload,
@@ -621,7 +558,6 @@ def responses_create() -> Response:
         stream=True,
     )
     if error_resp is not None:
-        clear_responses_reuse_state(normalized.session_id)
         if verbose:
             try:
                 body = error_resp.get_data(as_text=True)
@@ -630,7 +566,7 @@ def responses_create() -> Response:
                         parsed = json.loads(body)
                     except Exception:
                         parsed = body
-                    _log_json("OUT POST /v1/responses", parsed)
+                    log_payload_metadata("OUT POST /v1/responses", parsed)
             except Exception:
                 pass
         return error_resp
@@ -644,9 +580,8 @@ def responses_create() -> Response:
             err_body = {"error": {"message": upstream.text or "Upstream error"}}
         finally:
             upstream.close()
-        clear_responses_reuse_state(normalized.session_id)
         if verbose:
-            _log_json("OUT POST /v1/responses", err_body)
+            log_payload_metadata("OUT POST /v1/responses", err_body)
         resp = make_response(jsonify(err_body), upstream.status_code)
         for k, v in build_cors_headers().items():
             resp.headers.setdefault(k, v)
@@ -655,13 +590,9 @@ def responses_create() -> Response:
     if stream_req:
         if verbose:
             print("OUT POST /v1/responses (streaming response)")
-        stream_iter = _wrap_stream_logging(
-            "STREAM OUT /v1/responses",
-            stream_upstream_bytes(
-                upstream,
-                on_event=lambda evt: note_responses_stream_event(normalized.session_id, evt),
-            ),
-            verbose,
+        stream_iter = stream_upstream_bytes(
+            upstream,
+            on_event=track_response_owner,
         )
         resp = Response(
             stream_iter,
@@ -682,9 +613,9 @@ def responses_create() -> Response:
         finally:
             upstream.close()
         if isinstance(body, dict):
-            note_responses_final_response(normalized.session_id, body)
+            remember_response_owner(auth_scope, body.get("id"))
             if verbose:
-                _log_json("OUT POST /v1/responses", body)
+                log_payload_metadata("OUT POST /v1/responses", body)
             resp = make_response(jsonify(body), upstream.status_code)
             for k, v in build_cors_headers().items():
                 resp.headers.setdefault(k, v)
@@ -692,29 +623,29 @@ def responses_create() -> Response:
 
     response_obj, error_obj = aggregate_response_from_sse(
         upstream,
-        on_event=lambda evt: note_responses_stream_event(normalized.session_id, evt),
+        on_event=track_response_owner,
     )
     if error_obj is not None:
-        clear_responses_reuse_state(normalized.session_id)
         if verbose:
-            _log_json("OUT POST /v1/responses", error_obj)
+            log_payload_metadata("OUT POST /v1/responses", error_obj)
         resp = make_response(jsonify(error_obj), 502)
         for k, v in build_cors_headers().items():
             resp.headers.setdefault(k, v)
         return resp
 
     if response_obj is None:
-        clear_responses_reuse_state(normalized.session_id)
         err = {"error": {"message": "Upstream response stream did not contain a completed response object"}}
         if verbose:
-            _log_json("OUT POST /v1/responses", err)
+            log_payload_metadata("OUT POST /v1/responses", err)
         resp = make_response(jsonify(err), 502)
         for k, v in build_cors_headers().items():
             resp.headers.setdefault(k, v)
         return resp
 
+    if error_obj is None and response_obj.get("status") == "completed":
+        remember_response_owner(auth_scope, response_obj.get("id"))
     if verbose:
-        _log_json("OUT POST /v1/responses", response_obj)
+        log_payload_metadata("OUT POST /v1/responses", response_obj)
     resp = make_response(jsonify(response_obj), upstream.status_code)
     for k, v in build_cors_headers().items():
         resp.headers.setdefault(k, v)

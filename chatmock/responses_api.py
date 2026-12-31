@@ -12,7 +12,7 @@ from .model_registry import (
     normalize_model_name,
 )
 from .reasoning import build_reasoning_param
-from .session import ensure_session_id
+from .session import ensure_session_id, owns_response, scoped_session_id
 from .utils import extract_chat_instructions
 
 
@@ -73,6 +73,7 @@ def normalize_responses_payload(
     *,
     config: Dict[str, Any],
     client_session_id: str | None = None,
+    auth_scope: bytes | None = None,
 ) -> NormalizedResponsesRequest:
     requested_model = payload.get("model") if isinstance(payload.get("model"), str) else None
     try:
@@ -93,6 +94,12 @@ def normalize_responses_payload(
 
     if "store" not in normalized:
         normalized["store"] = False
+    if auth_scope is not None:
+        previous_id = normalized.get("previous_response_id")
+        if previous_id is not None and (not isinstance(previous_id, str) or not owns_response(auth_scope, previous_id)):
+            raise ResponsesRequestError("Previous response is unavailable. Send the conversation history.", status_code=404)
+        if normalized.get("conversation") is not None:
+            raise ResponsesRequestError("Provider-managed conversations are not supported.")
 
     instructions = normalized.get("instructions")
     if not isinstance(instructions, str) or not instructions.strip():
@@ -146,8 +153,9 @@ def normalize_responses_payload(
 
     input_items = _input_items_for_session(normalized.get("input"))
     session_id = ensure_session_id(instructions, input_items, client_session_id)
+    session_id = scoped_session_id(session_id, auth_scope)
     prompt_cache_key = normalized.get("prompt_cache_key")
-    if not isinstance(prompt_cache_key, str) or not prompt_cache_key.strip():
+    if auth_scope is not None or not isinstance(prompt_cache_key, str) or not prompt_cache_key.strip():
         normalized["prompt_cache_key"] = session_id
 
     return NormalizedResponsesRequest(
@@ -186,7 +194,8 @@ def aggregate_response_from_sse(
 ) -> tuple[Dict[str, Any] | None, Dict[str, Any] | None]:
     response_obj: Dict[str, Any] | None = None
     error_obj: Dict[str, Any] | None = None
-    output_items: List[Dict[str, Any]] = []
+    indexed_output_items: Dict[int, Dict[str, Any]] = {}
+    unindexed_output_items: List[Dict[str, Any]] = []
     output_text_parts: List[str] = []
     try:
         for evt in iter_sse_event_payloads(upstream):
@@ -213,7 +222,11 @@ def aggregate_response_from_sse(
             if kind == "response.output_item.done":
                 item = evt.get("item")
                 if isinstance(item, dict):
-                    output_items.append(item)
+                    output_index = evt.get("output_index")
+                    if type(output_index) is int and output_index >= 0:
+                        indexed_output_items[output_index] = item
+                    else:
+                        unindexed_output_items.append(item)
             if kind == "response.failed":
                 if isinstance(response, dict) and isinstance(response.get("error"), dict):
                     error_obj = {"error": response.get("error")}
@@ -221,6 +234,9 @@ def aggregate_response_from_sse(
                     error_obj = {"error": {"message": "response.failed"}}
                 break
             if kind == "response.completed":
+                output_items = [
+                    indexed_output_items[index] for index in sorted(indexed_output_items)
+                ] + unindexed_output_items
                 if response_obj is not None and (
                     (not response_obj.get("output") and output_items) or output_text_parts
                 ):

@@ -9,7 +9,7 @@ from flask import Blueprint, Response, current_app, jsonify, make_response, requ
 
 from .fast_mode import resolve_service_tier
 from .limits import record_rate_limits_from_response
-from .http import build_cors_headers
+from .http import build_cors_headers, log_payload_metadata
 from .model_registry import list_public_models, normalize_model_name
 from .reasoning import (
     allowed_efforts_for_model,
@@ -20,42 +20,13 @@ from .transform import convert_ollama_messages, normalize_ollama_tools
 from .upstream import start_upstream_request
 from .utils import (
     convert_chat_messages_to_responses_input,
+    convert_tool_choice_chat_to_responses,
     convert_tools_chat_to_responses,
     extract_chat_instructions,
 )
 
 
 ollama_bp = Blueprint("ollama", __name__)
-
-
-def _log_json(prefix: str, payload: Any) -> None:
-    try:
-        print(f"{prefix}\n{json.dumps(payload, indent=2, ensure_ascii=False)}")
-    except Exception:
-        try:
-            print(f"{prefix}\n{payload}")
-        except Exception:
-            pass
-
-
-def _wrap_stream_logging(label: str, iterator, enabled: bool):
-    if not enabled:
-        return iterator
-
-    def _gen():
-        for chunk in iterator:
-            try:
-                text = (
-                    chunk.decode("utf-8", errors="replace")
-                    if isinstance(chunk, (bytes, bytearray))
-                    else str(chunk)
-                )
-                print(f"{label}\n{text}")
-            except Exception:
-                pass
-            yield chunk
-
-    return _gen()
 
 
 @ollama_bp.route("/api/version", methods=["GET"])
@@ -70,7 +41,7 @@ def ollama_version() -> Response:
     for k, v in build_cors_headers().items():
         resp.headers.setdefault(k, v)
     if bool(current_app.config.get("VERBOSE")):
-        _log_json("OUT GET /api/version", payload)
+        log_payload_metadata("OUT GET /api/version", payload)
     return resp
 
 
@@ -114,7 +85,7 @@ def ollama_tags() -> Response:
     for k, v in build_cors_headers().items():
         resp.headers.setdefault(k, v)
     if bool(current_app.config.get("VERBOSE")):
-        _log_json("OUT GET /api/tags", payload)
+        log_payload_metadata("OUT GET /api/tags", payload)
     return resp
 
 
@@ -123,19 +94,18 @@ def ollama_show() -> Response:
     verbose = bool(current_app.config.get("VERBOSE"))
     raw_body = request.get_data(cache=True, as_text=True) or ""
     if verbose:
-        try:
-            print("IN POST /api/show\n" + raw_body)
-        except Exception:
-            pass
+        print("IN POST /api/show")
     try:
         payload = json.loads(raw_body) if raw_body else (request.get_json(silent=True) or {})
     except Exception:
         payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
     model = payload.get("model")
     if not isinstance(model, str) or not model.strip():
         err = {"error": "Model not found"}
         if verbose:
-            _log_json("OUT POST /api/show", err)
+            log_payload_metadata("OUT POST /api/show", err)
         return jsonify(err), 400
     normalize_model_name(model)
     v1_show_response = {
@@ -158,7 +128,7 @@ def ollama_show() -> Response:
         "capabilities": ["completion", "vision", "tools", "thinking"],
     }
     if verbose:
-        _log_json("OUT POST /api/show", v1_show_response)
+        log_payload_metadata("OUT POST /api/show", v1_show_response)
     resp = make_response(jsonify(v1_show_response), 200)
     for k, v in build_cors_headers().items():
         resp.headers.setdefault(k, v)
@@ -172,16 +142,18 @@ def ollama_chat() -> Response:
     reasoning_summary = current_app.config.get("REASONING_SUMMARY", "auto")
     reasoning_compat = current_app.config.get("REASONING_COMPAT", "think-tags")
 
+    raw = request.get_data(cache=True, as_text=True) or ""
+    if verbose:
+        print("IN POST /api/chat")
     try:
-        raw = request.get_data(cache=True, as_text=True) or ""
-        if verbose:
-            print("IN POST /api/chat\n" + (raw if isinstance(raw, str) else ""))
         payload = json.loads(raw) if raw else {}
-    except Exception:
+    except ValueError:
         err = {"error": "Invalid JSON body"}
         if verbose:
-            _log_json("OUT POST /api/chat", err)
+            log_payload_metadata("OUT POST /api/chat", err)
         return jsonify(err), 400
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
 
     model = payload.get("model")
     raw_messages = payload.get("messages")
@@ -194,7 +166,7 @@ def ollama_chat() -> Response:
     stream_req = bool(stream_req)
     tools_req = payload.get("tools") if isinstance(payload.get("tools"), list) else []
     tools_responses = convert_tools_chat_to_responses(normalize_ollama_tools(tools_req))
-    tool_choice = payload.get("tool_choice", "auto")
+    tool_choice = convert_tool_choice_chat_to_responses(payload.get("tool_choice", "auto"))
     parallel_tool_calls = bool(payload.get("parallel_tool_calls", False))
 
     # Passthrough Responses API tools (web_search) via ChatMock extension fields
@@ -208,7 +180,7 @@ def ollama_chat() -> Response:
             if _t.get("type") not in ("web_search", "web_search_preview"):
                 err = {"error": "Only web_search/web_search_preview are supported in responses_tools"}
                 if verbose:
-                    _log_json("OUT POST /api/chat", err)
+                    log_payload_metadata("OUT POST /api/chat", err)
                 return jsonify(err), 400
             extra_tools.append(_t)
         if not extra_tools and bool(current_app.config.get("DEFAULT_WEB_SEARCH")):
@@ -225,7 +197,7 @@ def ollama_chat() -> Response:
             if size > MAX_TOOLS_BYTES:
                 err = {"error": "responses_tools too large"}
                 if verbose:
-                    _log_json("OUT POST /api/chat", err)
+                    log_payload_metadata("OUT POST /api/chat", err)
                 return jsonify(err), 400
             had_responses_tools = True
             tools_responses = (tools_responses or []) + extra_tools
@@ -237,17 +209,11 @@ def ollama_chat() -> Response:
     if not isinstance(model, str) or not isinstance(messages, list) or not messages:
         err = {"error": "Invalid request format"}
         if verbose:
-            _log_json("OUT POST /api/chat", err)
+            log_payload_metadata("OUT POST /api/chat", err)
         return jsonify(err), 400
 
     normalized_model = normalize_model_name(model, current_app.config.get("DEBUG_MODEL"))
     instructions, messages = extract_chat_instructions(normalized_model, messages)
-    if isinstance(messages, list):
-        sys_idx = next((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "system"), None)
-        if isinstance(sys_idx, int):
-            sys_msg = messages.pop(sys_idx)
-            content = sys_msg.get("content") if isinstance(sys_msg, dict) else ""
-            messages.insert(0, {"role": "user", "content": content})
     input_items = convert_chat_messages_to_responses_input(messages)
 
     model_reasoning = extract_reasoning_from_model_name(model)
@@ -262,12 +228,11 @@ def ollama_chat() -> Response:
     if service_tier_resolution.error_message:
         err = {"error": service_tier_resolution.error_message}
         if verbose:
-            _log_json("OUT POST /api/chat", err)
+            log_payload_metadata("OUT POST /api/chat", err)
         return jsonify(err), 400
     upstream, error_resp = start_upstream_request(
         normalized_model,
         input_items,
-        instructions=instructions,
         tools=tools_responses,
         tool_choice=tool_choice,
         parallel_tool_calls=parallel_tool_calls,
@@ -278,6 +243,7 @@ def ollama_chat() -> Response:
             allowed_efforts=allowed_efforts_for_model(model),
         ),
         service_tier=service_tier_resolution.service_tier,
+        instructions=instructions,
     )
     if error_resp is not None:
         if verbose:
@@ -288,7 +254,7 @@ def ollama_chat() -> Response:
                         parsed = json.loads(body)
                     except Exception:
                         parsed = body
-                    _log_json("OUT POST /api/chat", parsed)
+                    log_payload_metadata("OUT POST /api/chat", parsed)
             except Exception:
                 pass
         return error_resp
@@ -304,11 +270,10 @@ def ollama_chat() -> Response:
             if verbose:
                 print("[Passthrough] Upstream rejected tools; retrying without extras (args redacted)")
             base_tools_only = convert_tools_chat_to_responses(normalize_ollama_tools(tools_req))
-            safe_choice = payload.get("tool_choice", "auto")
+            safe_choice = convert_tool_choice_chat_to_responses(payload.get("tool_choice", "auto"))
             upstream2, err2 = start_upstream_request(
                 normalized_model,
                 input_items,
-                instructions=instructions,
                 tools=base_tools_only,
                 tool_choice=safe_choice,
                 parallel_tool_calls=parallel_tool_calls,
@@ -319,6 +284,7 @@ def ollama_chat() -> Response:
                     allowed_efforts=allowed_efforts_for_model(model),
                 ),
                 service_tier=service_tier_resolution.service_tier,
+                instructions=instructions,
             )
             record_rate_limits_from_response(upstream2)
             if err2 is None and upstream2 is not None and upstream2.status_code < 400:
@@ -326,14 +292,14 @@ def ollama_chat() -> Response:
             else:
                 err = {"error": {"message": (err_body.get("error", {}) or {}).get("message", "Upstream error"), "code": "RESPONSES_TOOLS_REJECTED"}}
                 if verbose:
-                    _log_json("OUT POST /api/chat", err)
+                    log_payload_metadata("OUT POST /api/chat", err)
                 return jsonify(err), (upstream2.status_code if upstream2 is not None else upstream.status_code)
         else:
             if verbose:
-                print("/api/chat upstream error status=", upstream.status_code, " body:", json.dumps(err_body)[:2000])
+                print("/api/chat upstream error status=", upstream.status_code)
             err = {"error": (err_body.get("error", {}) or {}).get("message", "Upstream error")}
             if verbose:
-                _log_json("OUT POST /api/chat", err)
+                log_payload_metadata("OUT POST /api/chat", err)
             return jsonify(err), upstream.status_code
 
     created_at = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -503,7 +469,6 @@ def ollama_chat() -> Response:
         if verbose:
             print("OUT POST /api/chat (streaming response)")
         stream_iter = stream_with_context(_gen())
-        stream_iter = _wrap_stream_logging("STREAM OUT /api/chat", stream_iter, verbose)
         resp = current_app.response_class(
             stream_iter,
             status=200,
@@ -578,7 +543,7 @@ def ollama_chat() -> Response:
     }
     out_json.update(_OLLAMA_FAKE_EVAL)
     if verbose:
-        _log_json("OUT POST /api/chat", out_json)
+        log_payload_metadata("OUT POST /api/chat", out_json)
     resp = make_response(jsonify(out_json), 200)
     for k, v in build_cors_headers().items():
         resp.headers.setdefault(k, v)

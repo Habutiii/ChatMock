@@ -6,34 +6,26 @@ import ssl
 from typing import Any, Dict
 
 import certifi
-from flask import current_app, request
+from flask import current_app, g, request
 from flask_sock import Sock
 from websockets.sync.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed
 
+from .http import log_payload_metadata
 from .responses_api import (
     ResponsesRequestError,
     extract_client_session_id,
     normalize_responses_payload,
 )
-from .security import get_bearer_token, get_request_ip
+from .security import get_bearer_token
 from .session import (
     clear_responses_reuse_state,
     note_responses_stream_event,
     prepare_responses_request_for_session,
+    remember_response_owner,
 )
 from .upstream import build_upstream_headers, build_upstream_websocket_url
 from .utils import get_effective_chatgpt_auth
-
-
-def _log_json(prefix: str, payload: Any) -> None:
-    try:
-        print(f"{prefix}\n{json.dumps(payload, indent=2, ensure_ascii=False)}")
-    except Exception:
-        try:
-            print(f"{prefix}\n{payload}")
-        except Exception:
-            pass
 
 
 def _error_event(message: str, *, status_code: int = 400, code: str | None = None) -> Dict[str, Any]:
@@ -75,36 +67,37 @@ def register_websocket_routes(sock: Sock) -> None:
         upstream_ws = None
         upstream_session_id: str | None = None
         active_session_id: str | None = None
-        security = current_app.config.get("API_SECURITY")
+        security = current_app.config["API_SECURITY"]
+        auth_scope = getattr(g, "auth_session_scope", None)
 
         def _send_error(message: str, *, status_code: int = 400, code: str | None = None) -> None:
             evt = _error_event(message, status_code=status_code, code=code)
             if verbose:
-                _log_json("STREAM OUT WS /v1/responses (error)", evt)
+                log_payload_metadata("STREAM OUT WS /v1/responses (error)", evt)
             try:
                 ws.send(json.dumps(evt))
             except Exception:
                 pass
 
         try:
-            if security is not None:
-                client_ip = get_request_ip(request.headers, request.remote_addr)
-                decision = security.authorize(get_bearer_token(request.headers), client_ip)
+            while True:
+                incoming = ws.receive(timeout=120)
+                if incoming is None:
+                    break
+                decision = security.authorize(
+                    get_bearer_token(request.headers), g.client_ip,
+                    allow_local_exemption=g.allow_local_auth_exemption,
+                )
                 if not decision.allowed:
                     _send_error(decision.message, status_code=decision.status_code, code="invalid_api_key")
                     return
-
-            while True:
-                incoming = ws.receive()
-                if incoming is None:
-                    break
 
                 if isinstance(incoming, bytes):
                     incoming_text = incoming.decode("utf-8", errors="ignore")
                 else:
                     incoming_text = str(incoming)
                 if verbose:
-                    print("IN WS /v1/responses\n" + incoming_text)
+                    print("IN WS /v1/responses")
 
                 try:
                     payload = json.loads(incoming_text)
@@ -126,6 +119,7 @@ def register_websocket_routes(sock: Sock) -> None:
                             payload,
                             config=current_app.config,
                             client_session_id=client_session_id,
+                            auth_scope=auth_scope,
                         )
                     except ResponsesRequestError as exc:
                         _send_error(str(exc), status_code=exc.status_code, code=exc.code)
@@ -142,10 +136,10 @@ def register_websocket_routes(sock: Sock) -> None:
                     session_id = normalized.session_id
                     active_session_id = normalized.session_id
                     if verbose:
-                        _log_json("OUTBOUND >> ChatGPT Responses WS payload", prepared.payload)
-                elif upstream_ws is None:
+                        log_payload_metadata("OUTBOUND >> ChatGPT Responses WS payload", prepared.payload)
+                else:
                     _send_error(
-                        "The first websocket message must be a response.create request.",
+                        "Only response.create websocket messages are supported.",
                         status_code=400,
                     )
                     break
@@ -203,11 +197,6 @@ def register_websocket_routes(sock: Sock) -> None:
                             clear_responses_reuse_state(active_session_id)
                         _send_error("Upstream websocket closed unexpectedly.", status_code=502)
                         return
-                    if verbose:
-                        try:
-                            print("STREAM OUT WS /v1/responses\n" + str(upstream_message))
-                        except Exception:
-                            pass
                     ws.send(upstream_message)
 
                     try:
@@ -216,6 +205,9 @@ def register_websocket_routes(sock: Sock) -> None:
                         parsed = None
                     if isinstance(parsed, dict) and active_session_id:
                         note_responses_stream_event(active_session_id, parsed)
+                        response = parsed.get("response")
+                        if parsed.get("type") == "response.completed" and isinstance(response, dict):
+                            remember_response_owner(auth_scope, response.get("id"))
                     if _is_terminal_event(parsed):
                         if isinstance(parsed, dict) and parsed.get("type") in ("response.failed", "error"):
                             if upstream_ws is not None:

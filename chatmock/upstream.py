@@ -1,28 +1,18 @@
 from __future__ import annotations
 
-import json
 import time
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlparse, urlunparse
 
 import requests
-from flask import Response, current_app, jsonify, make_response
+from flask import Response, current_app, g, jsonify, make_response
 
 from .config import CHATGPT_RESPONSES_URL, ORIGINATOR
-from .http import build_cors_headers
-from .session import ensure_session_id
+from .http import build_cors_headers, log_payload_metadata
+from .session import ensure_session_id, scoped_session_id
 from flask import request as flask_request
 from .utils import get_codex_user_agent, get_effective_chatgpt_auth, resolve_installation_id
 
-
-def _log_json(prefix: str, payload: Any) -> None:
-    try:
-        print(f"{prefix}\n{json.dumps(payload, indent=2, ensure_ascii=False)}")
-    except Exception:
-        try:
-            print(f"{prefix}\n{payload}")
-        except Exception:
-            pass
 
 def start_upstream_request(
     model: str,
@@ -34,6 +24,7 @@ def start_upstream_request(
     parallel_tool_calls: bool = False,
     reasoning_param: Dict[str, Any] | None = None,
     service_tier: str | None = None,
+    text_verbosity: str | None = None,
 ):
     access_token, account_id = get_effective_chatgpt_auth()
     if not access_token or not account_id:
@@ -64,13 +55,15 @@ def start_upstream_request(
         )
     except Exception:
         client_session_id = None
-    session_id = ensure_session_id(instructions, input_items, client_session_id)
+    session_id = scoped_session_id(
+        ensure_session_id(instructions, input_items, client_session_id), getattr(g, "auth_session_scope", None)
+    )
 
     responses_payload = {
         "model": model,
         "input": input_items,
         "tools": tools or [],
-        "tool_choice": tool_choice if tool_choice in ("auto", "none") or isinstance(tool_choice, dict) else "auto",
+        "tool_choice": tool_choice if tool_choice in ("auto", "none", "required") or isinstance(tool_choice, dict) else "auto",
         "parallel_tool_calls": bool(parallel_tool_calls),
         "store": False,
         "stream": True,
@@ -85,6 +78,9 @@ def start_upstream_request(
         responses_payload["reasoning"] = reasoning_param
     if isinstance(service_tier, str) and service_tier.strip():
         responses_payload["service_tier"] = service_tier.strip().lower()
+
+    if isinstance(text_verbosity, str) and text_verbosity.strip():
+        responses_payload["text"] = {"verbosity": text_verbosity.strip().lower()}
 
     return start_upstream_raw_request(
         responses_payload,
@@ -149,7 +145,7 @@ def start_upstream_raw_request(
     except Exception:
         verbose = False
     if verbose:
-        _log_json("OUTBOUND >> ChatGPT Responses API payload", responses_payload)
+        log_payload_metadata("OUTBOUND >> ChatGPT Responses API payload", responses_payload)
 
     payload_to_send = dict(responses_payload)
     if not (isinstance(payload_to_send.get("instructions"), str) and payload_to_send["instructions"].strip()):
@@ -176,6 +172,7 @@ def start_upstream_raw_request(
             json=payload_to_send,
             stream=stream,
             timeout=600,
+            allow_redirects=False,
         )
     except requests.RequestException as e:
         resp = make_response(jsonify({"error": {"message": f"Upstream ChatGPT request failed: {e}"}}), 502)
@@ -209,12 +206,16 @@ def start_upstream_raw_request(
                     json=payload_to_send,
                     stream=stream,
                     timeout=600,
+                    allow_redirects=False,
                 )
             except requests.RequestException as e:
                 resp = make_response(jsonify({"error": {"message": f"Upstream ChatGPT request failed after token refresh: {e}"}}), 502)
                 for k, v in build_cors_headers().items():
                     resp.headers.setdefault(k, v)
                 return None, resp
+    if 300 <= upstream.status_code < 400:
+        upstream.close()
+        return None, make_response(jsonify({"error": {"message": "Unexpected upstream redirect."}}), 502)
     return upstream, None
 
 
