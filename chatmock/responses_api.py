@@ -13,6 +13,7 @@ from .model_registry import (
 )
 from .reasoning import build_reasoning_param
 from .session import ensure_session_id
+from .utils import extract_chat_instructions
 
 
 @dataclass(frozen=True)
@@ -83,14 +84,24 @@ def normalize_responses_payload(
     normalized["model"] = normalized_model
     normalized.pop("max_output_tokens", None)
 
+    extracted_instructions = None
     if "input" in normalized:
-        normalized["input"] = canonicalize_responses_input(normalized.get("input"))
+        input_items = canonicalize_responses_input(normalized["input"])
+        if isinstance(input_items, list):
+            extracted_instructions, input_items = extract_chat_instructions(normalized_model, input_items)
+        normalized["input"] = input_items
 
     if "store" not in normalized:
         normalized["store"] = False
 
     instructions = normalized.get("instructions")
     if not isinstance(instructions, str) or not instructions.strip():
+        instructions = None
+    if extracted_instructions:
+        instructions = "\n\n".join(part for part in (instructions, extracted_instructions) if part)
+    if instructions:
+        normalized["instructions"] = instructions
+    else:
         normalized.pop("instructions", None)
 
     reasoning_effort = config.get("REASONING_EFFORT", "medium")
