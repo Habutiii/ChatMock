@@ -232,6 +232,34 @@ def convert_chat_messages_to_responses_input(messages: List[Dict[str, Any]]) -> 
     return input_items
 
 
+def extract_chat_instructions(
+    model: str, messages: List[Dict[str, Any]]
+) -> tuple[str | None, List[Dict[str, Any]]]:
+    """Move text instructions to the field used by Terra and Sol upstream."""
+    if model not in ("gpt-6.1-terra", "gpt-6.2-sol"):
+        return None, messages
+
+    instructions: list[str] = []
+    conversation: list[Dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in ("system", "developer"):
+            conversation.append(message)
+            continue
+        content = message.get("content")
+        if isinstance(content, list) and all(
+            isinstance(part, dict) and part.get("type") in ("text", "input_text")
+            and isinstance(part.get("text"), str)
+            for part in content
+        ):
+            content = "\n".join(part["text"] for part in content)
+        if isinstance(content, str):
+            if content.strip():
+                instructions.append(content)
+        else:
+            conversation.append(message)
+    return "\n\n".join(instructions) or None, conversation
+
+
 def convert_tools_chat_to_responses(tools: Any) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if not isinstance(tools, list):

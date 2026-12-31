@@ -32,6 +32,7 @@ from .session import (
 from .upstream import start_upstream_raw_request, start_upstream_request
 from .utils import (
     convert_chat_messages_to_responses_input,
+    extract_chat_instructions,
     convert_tools_chat_to_responses,
     sse_translate_chat,
     sse_translate_text,
@@ -136,6 +137,7 @@ def chat_completions() -> Response:
             _log_json("OUT POST /v1/chat/completions", err)
         return jsonify(err), 400
 
+    instructions, messages = extract_chat_instructions(model, messages)
     if isinstance(messages, list):
         sys_idx = next((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "system"), None)
         if isinstance(sys_idx, int):
@@ -213,6 +215,7 @@ def chat_completions() -> Response:
     upstream, error_resp = start_upstream_request(
         model,
         input_items,
+        instructions=instructions,
         tools=tools_responses,
         tool_choice=tool_choice,
         parallel_tool_calls=parallel_tool_calls,
@@ -250,6 +253,7 @@ def chat_completions() -> Response:
             upstream2, err2 = start_upstream_request(
                 model,
                 input_items,
+                instructions=instructions,
                 tools=base_tools_only,
                 tool_choice=safe_choice,
                 parallel_tool_calls=parallel_tool_calls,
